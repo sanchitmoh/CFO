@@ -13,7 +13,7 @@ jobs:
     
     services:
       postgres:
-        image: postgres:15
+        image: pgvector/pgvector:pg15
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -52,11 +52,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-cov pytest-asyncio
+          pip install pytest pytest-cov pytest-asyncio hypothesis
       
       - name: Create test .env file
         working-directory: ./backend
         run: |
+          WEBHOOK_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          KDF_SALT=$(python -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")
           cat > .env << EOF
           DEBUG=True
           DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/test_db
@@ -67,6 +69,8 @@ jobs:
           PLAID_CLIENT_ID=test_id
           PLAID_SECRET=test_secret
           PLAID_ENV=sandbox
+          WEBHOOK_ENCRYPTION_KEY=${WEBHOOK_KEY}
+          KEY_DERIVATION_SALT=${KDF_SALT}
           CORS_ORIGINS=http://localhost:3000
           APP_BASE_URL=http://localhost:8000
           EOF
@@ -197,6 +201,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       
       - name: Check PR title follows conventional commits
         uses: amannn/action-semantic-pull-request@v5

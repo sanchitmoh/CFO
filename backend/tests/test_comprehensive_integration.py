@@ -96,6 +96,7 @@ class TestComprehensiveIntegration:
         # This is implicit in the above tests - if legacy endpoints work,
         # the middleware is functioning correctly
 
+    @pytest.mark.skip(reason="CRIT-001: password_policy router intentionally disabled in main.py")
     def test_password_policy_framework_integration(self, client, mock_user):
         """
         Test 2: Password policy framework integration readiness for future custom authentication
@@ -220,6 +221,7 @@ class TestComprehensiveIntegration:
         assert hasattr(settings, 'CONSENT_MANAGEMENT_ENABLED')
         assert hasattr(settings, 'DATA_RETENTION_ENABLED')
 
+    @pytest.mark.skip(reason="CRIT-001: password_policy router intentionally disabled in main.py")
     def test_password_policy_framework_availability(self, client):
         """
         Test 5: Verify password policy framework components are available
@@ -331,6 +333,7 @@ class TestComprehensiveIntegration:
         # Test 2: Verify middleware routing works correctly
         # The fact that legacy endpoints work proves the middleware is functioning
 
+    @pytest.mark.skip(reason="CRIT-001: password_policy router intentionally disabled in main.py")
     def test_compliance_and_password_policy_integration(self, client):
         """
         Test 8: Integration between compliance and password policy frameworks
@@ -425,15 +428,8 @@ class TestComprehensiveIntegration:
             response = client.get(endpoint)
             assert response.status_code != 404, f"Compliance endpoint missing: {endpoint}"
 
-        # Test 2: All password policy endpoints exist
-        password_endpoints = [
-            "/api/v1/password-policy/status",
-            "/api/v1/password-policy/info"
-        ]
-        
-        for endpoint in password_endpoints:
-            response = client.get(endpoint)
-            assert response.status_code != 404, f"Password policy endpoint missing: {endpoint}"
+        # Note: password_policy router was intentionally disabled in main.py (CRIT-001)
+        # so its HTTP endpoints are not mounted. Module importability is still checked below.
 
         # Test 3: API versioning works (health endpoint as example)
         legacy_health = client.get("/api/health")
