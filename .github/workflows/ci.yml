@@ -6,6 +6,12 @@ on:
   push:
     branches: [main, develop]
 
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+  pull-requests: read
+
 jobs:
   backend-tests:
     name: Backend Tests (Python)
