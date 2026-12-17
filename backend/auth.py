@@ -9,6 +9,7 @@ Security hardening:
 - SEC-006: Advisory-lock provisioning (prevents duplicate workspace race)
 """
 import time
+import uuid
 import asyncio
 import hashlib
 import logging
@@ -109,7 +110,7 @@ async def _get_jwks(force_refresh: bool = False) -> dict:
                 _jwks_last_failure = 0.0  # Clear negative cache on success
                 return _jwks_cache
 
-        except (httpx.HTTPError, httpx.TimeoutException) as exc:
+        except (httpx.HTTPError, httpx.TimeoutException, Exception) as exc:
             # MED-001: Record the failure timestamp for negative caching
             _jwks_last_failure = time.monotonic()
             logger.warning(
@@ -198,7 +199,7 @@ async def _record_auth_failure(client_ip: str) -> None:
         key = f"ratelimit:auth:{client_ip}"
         now = time.time()
         # Use timestamp + random suffix as member to avoid dedup
-        member = f"{now}:{id(object())}"
+        member = f"{now}:{uuid.uuid4().hex[:8]}"
         await r.zadd(key, {member: now})
         # Set key TTL so it auto-cleans even without explicit prune
         await r.expire(key, AUTH_RATE_LIMIT_WINDOW * 2)
@@ -264,6 +265,8 @@ async def verify_clerk_token(token: str) -> dict:
             },
             issuer=settings.CLERK_ISSUER or None,
         )
+        if not payload or not payload.get("sub"):
+            raise credentials_exception
         return payload
 
     except JWTError:

@@ -155,10 +155,14 @@ jobs:
       - name: Create test .env
         working-directory: ./backend
         run: |
+          WEBHOOK_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          KDF_SALT=$(python -c "import os, base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")
           cat > .env << EOF
           DEBUG=True
           DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/test_db
           CLERK_SECRET_KEY=test_key
+          WEBHOOK_ENCRYPTION_KEY=${WEBHOOK_KEY}
+          KEY_DERIVATION_SALT=${KDF_SALT}
           EOF
       
       - name: Run database migrations

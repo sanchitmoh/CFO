@@ -3,6 +3,7 @@ Security Test Suite
 Tests for all security fixes implemented.
 """
 import pytest
+import pytest_asyncio
 import uuid
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import text, select
@@ -84,8 +85,22 @@ class TestSQLInjectionPrevention:
             type="expense"
         )
         db.add_all([txn1, txn2])
-        await db.commit()
-        
+        await db.flush()
+
+        # Drop superuser privileges for this transaction so PostgreSQL enforces RLS
+        await db.execute(
+            text(
+                "DO $$ BEGIN "
+                "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rls_test_user') THEN "
+                "CREATE ROLE rls_test_user NOLOGIN NOBYPASSRLS; "
+                "END IF; "
+                "END $$;"
+            )
+        )
+        await db.execute(text("GRANT USAGE ON SCHEMA public TO rls_test_user"))
+        await db.execute(text("GRANT SELECT ON transactions TO rls_test_user"))
+        await db.execute(text("SET LOCAL ROLE rls_test_user"))
+
         # Set RLS for workspace 1
         import uuid
         ws1_id_str = str(ws1.id)
@@ -408,7 +423,7 @@ class TestSecurityHeaders:
 
 
 # Pytest fixtures
-@pytest.fixture
+@pytest_asyncio.fixture
 async def db():
     """Database session fixture."""
     from database import AsyncSessionLocal
@@ -417,10 +432,10 @@ async def db():
         await session.rollback()
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def client():
     """HTTP client fixture."""
-    from httpx import AsyncClient
+    from httpx import AsyncClient, ASGITransport
     from main import app
-    async with AsyncClient(app=app, base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client

@@ -91,6 +91,12 @@ def _valid_payload(sub="user_clerk_123", **overrides):
 class TestAlgorithmConfusion:
     """SEC-001: Algorithm confusion attack prevention."""
 
+    @pytest.fixture(autouse=True)
+    def _clear_issuer(self):
+        import auth
+        with patch.object(auth.settings, "CLERK_ISSUER", ""):
+            yield
+
     @pytest.mark.asyncio
     async def test_rs256_accepted(self):
         """Valid RS256 token should be accepted."""
@@ -170,6 +176,13 @@ class TestAlgorithmConfusion:
 class TestJWKSCaching:
     """SEC-001: JWKS caching with TTL and graceful degradation."""
 
+    def setup_method(self):
+        """Reset JWKS cache and negative-cache state before each test."""
+        import auth
+        auth._jwks_cache = None
+        auth._jwks_fetched_at = 0.0
+        auth._jwks_last_failure = 0.0
+
     @pytest.mark.asyncio
     async def test_cache_hit_within_ttl(self):
         """Cached JWKS should be returned without HTTP call within TTL."""
@@ -191,7 +204,7 @@ class TestJWKSCaching:
         # Set fetched_at to 10 minutes ago (past the 5-min TTL)
         auth._jwks_fetched_at = time.monotonic() - 600
 
-        mock_response = AsyncMock()
+        mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = _TEST_JWKS
@@ -231,7 +244,7 @@ class TestJWKSCaching:
         auth._jwks_cache = _TEST_JWKS
         auth._jwks_fetched_at = time.monotonic()  # Fresh cache
 
-        mock_response = AsyncMock()
+        mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.raise_for_status = MagicMock()
         new_jwks = {"keys": [_public_key_to_jwk(_TEST_KEY, "rotated-kid")]}
@@ -248,51 +261,102 @@ class TestJWKSCaching:
             mock_client_instance.get.assert_called_once()
 
 
+class _FakeRedis:
+    """Minimal in-memory async Redis stub for testing sliding-window rate limiting."""
+
+    def __init__(self):
+        self.kv: dict[str, tuple[str, int]] = {}
+        self.zsets: dict[str, dict[str, float]] = {}
+
+    async def get(self, key: str):
+        item = self.kv.get(key)
+        return item[0] if item else None
+
+    async def setex(self, key: str, ttl: int, value: str):
+        self.kv[key] = (value, ttl)
+
+    async def ttl(self, key: str):
+        item = self.kv.get(key)
+        return item[1] if item else -1
+
+    async def zadd(self, key: str, mapping: dict[str, float]):
+        zset = self.zsets.setdefault(key, {})
+        zset.update(mapping)
+
+    async def zremrangebyscore(self, key: str, min_score, max_score: float):
+        zset = self.zsets.get(key, {})
+        low = float("-inf") if min_score == "-inf" else float(min_score)
+        to_remove = [m for m, s in zset.items() if low <= s <= float(max_score)]
+        for m in to_remove:
+            del zset[m]
+
+    async def zcard(self, key: str) -> int:
+        return len(self.zsets.get(key, {}))
+
+    async def expire(self, key: str, seconds: int):
+        return True
+
+
 class TestRateLimiting:
     """SEC-001: Per-IP rate limiting on failed auth attempts."""
 
     def setup_method(self):
-        """Reset rate limiter state before each test."""
-        import auth
-        auth._auth_failures.clear()
+        """Create a fresh fake Redis backend before each test."""
+        self.fake_redis = _FakeRedis()
 
-    def test_under_limit_passes(self):
-        """Fewer than 10 failures should not trigger the rate limit."""
+    @pytest.mark.asyncio
+    async def test_under_limit_passes(self):
+        """Fewer than max failures should not trigger the rate limit."""
         import auth
-        for _ in range(9):
-            auth._record_auth_failure("192.168.1.1")
-        # Should NOT raise
-        auth._check_rate_limit("192.168.1.1")
+        with patch("auth.get_redis", return_value=self.fake_redis):
+            for _ in range(auth.AUTH_RATE_LIMIT_MAX_FAILURES - 1):
+                await auth._record_auth_failure("192.168.1.1")
+            # Should NOT raise
+            await auth._check_rate_limit("192.168.1.1")
 
-    def test_at_limit_blocks(self):
-        """10 failures within the window should trigger 429."""
+    @pytest.mark.asyncio
+    async def test_at_limit_blocks(self):
+        """Reaching max failures within the window should trigger 429."""
         import auth
-        for _ in range(10):
-            auth._record_auth_failure("192.168.1.2")
-        with pytest.raises(HTTPException) as exc_info:
-            auth._check_rate_limit("192.168.1.2")
-        assert exc_info.value.status_code == 429
+        with patch("auth.get_redis", return_value=self.fake_redis):
+            for _ in range(auth.AUTH_RATE_LIMIT_MAX_FAILURES):
+                await auth._record_auth_failure("192.168.1.2")
+            with pytest.raises(HTTPException) as exc_info:
+                await auth._check_rate_limit("192.168.1.2")
+            assert exc_info.value.status_code == 429
 
-    def test_different_ips_independent(self):
+    @pytest.mark.asyncio
+    async def test_different_ips_independent(self):
         """Rate limits should be per-IP, not global."""
         import auth
-        for _ in range(10):
-            auth._record_auth_failure("10.0.0.1")
-        # Different IP should not be affected
-        auth._check_rate_limit("10.0.0.2")
+        with patch("auth.get_redis", return_value=self.fake_redis):
+            for _ in range(auth.AUTH_RATE_LIMIT_MAX_FAILURES):
+                await auth._record_auth_failure("10.0.0.1")
+            # Different IP should not be affected
+            await auth._check_rate_limit("10.0.0.2")
 
-    def test_expired_failures_pruned(self):
+    @pytest.mark.asyncio
+    async def test_expired_failures_pruned(self):
         """Failures older than the window should be pruned."""
         import auth
-        # Simulate old failures
-        old_time = time.monotonic() - auth.AUTH_RATE_LIMIT_WINDOW - 5
-        auth._auth_failures["10.0.0.3"] = [old_time] * 15
-        # Should NOT raise because all failures are expired
-        auth._check_rate_limit("10.0.0.3")
+        old_time = time.time() - auth.AUTH_RATE_LIMIT_WINDOW - 5
+        self.fake_redis.zsets["ratelimit:auth:10.0.0.3"] = {
+            f"{old_time}:{i}": old_time for i in range(15)
+        }
+        with patch("auth.get_redis", return_value=self.fake_redis):
+            # Should NOT raise because all failures are expired
+            await auth._check_rate_limit("10.0.0.3")
 
 
 class TestTokenValidation:
     """Edge cases for JWT validation."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_state(self):
+        import auth
+        auth._jwks_last_failure = 0.0
+        with patch.object(auth.settings, "CLERK_ISSUER", ""):
+            yield
 
     @pytest.mark.asyncio
     async def test_expired_token_rejected(self):
@@ -327,7 +391,7 @@ class TestTokenValidation:
         # Mock the refetch to return the new key
         new_jwks = {"keys": [_public_key_to_jwk(other_key, other_kid)]}
 
-        mock_response = AsyncMock()
+        mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = new_jwks

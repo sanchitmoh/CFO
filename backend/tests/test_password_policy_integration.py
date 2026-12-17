@@ -14,6 +14,7 @@ from main import app
 from models import User
 
 
+@pytest.mark.skip(reason="CRIT-001: password_policy router intentionally disabled in main.py")
 class TestPasswordPolicyAPIIntegration:
     """Test password policy API endpoints integration."""
     

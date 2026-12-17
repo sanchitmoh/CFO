@@ -33,7 +33,7 @@ class TestRLSContextManager:
                 async with get_rls_db_context("not-a-uuid"):
                     pass
 
-        asyncio.get_event_loop().run_until_complete(_test())
+        asyncio.run(_test())
 
     def test_get_rls_db_context_source_sets_workspace_id(self):
         """get_rls_db_context source must include SET LOCAL app.workspace_id."""
