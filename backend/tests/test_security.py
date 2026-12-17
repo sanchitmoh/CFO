@@ -425,11 +425,28 @@ class TestSecurityHeaders:
 # Pytest fixtures
 @pytest_asyncio.fixture
 async def db():
-    """Database session fixture."""
-    from database import AsyncSessionLocal
-    async with AsyncSessionLocal() as session:
-        yield session
-        await session.rollback()
+    """Database session fixture bound to the current test's event loop."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import NullPool
+    from config import settings
+
+    test_engine = create_async_engine(
+        settings.database_url_for_asyncpg,
+        poolclass=NullPool,
+        connect_args=settings.database_connect_args,
+    )
+    TestSessionLocal = sessionmaker(
+        test_engine, class_=AsyncSession, expire_on_commit=False
+    )
+    try:
+        async with TestSessionLocal() as session:
+            try:
+                yield session
+            finally:
+                await session.rollback()
+    finally:
+        await test_engine.dispose()
 
 
 @pytest_asyncio.fixture
